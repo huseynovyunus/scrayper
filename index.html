@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>24NEWSGLOBAL — Tarixə Görə Fayl Paneli</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <style>
+    body {
+      font-family: system-ui, -apple-system, 'Inter', sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Üst Panel -->
+  <header class="bg-white border-b border-slate-200 px-4 py-3 sticky top-0 z-20">
+    <div class="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center font-bold">
+          <i class="fa-solid fa-layer-group"></i>
+        </div>
+        <div>
+          <h1 class="text-sm sm:text-base font-bold leading-tight">
+            24NEWS<span class="text-sky-600">GLOBAL</span> Fayl Paneli
+          </h1>
+          <div class="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+            <span>Cəmi fayl: <strong id="statTotal" class="text-slate-900">0</strong></span>
+            <span>·</span>
+            <span>Hazır: <strong id="statReady" class="text-emerald-700">0</strong></span>
+            <span>·</span>
+            <span>Gözləyən: <strong id="statPending" class="text-amber-700">0</strong></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <label class="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-medium cursor-pointer transition">
+          <i class="fa-regular fa-file-code mr-1"></i> JSON Seç
+          <input type="file" accept=".json" multiple onchange="handleFileSelect(event)" class="hidden" />
+        </label>
+        <label class="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-medium cursor-pointer transition">
+          <i class="fa-regular fa-folder-open mr-1"></i> Qovluq Seç
+          <input type="file" webkitdirectory multiple onchange="handleFileSelect(event)" class="hidden" />
+        </label>
+        <button type="button" onclick="downloadSiteJson()"
+          class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer transition">
+          <i class="fa-solid fa-download mr-1"></i> Sayt üçün sites.json (<span id="exportReadyCount">0</span>)
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Status Xəbərdarlıq Sətri -->
+  <div id="statusBar" class="hidden px-4 py-2 text-xs font-medium border-b"></div>
+
+  <!-- Axtarış & Filtr Zolağı -->
+  <section class="bg-white border-b border-slate-200 px-4 py-2.5">
+    <div class="max-w-[1440px] mx-auto flex flex-wrap items-center gap-2 text-xs">
+      <div class="relative flex-1 min-w-[200px]">
+        <i class="fa-solid fa-magnifying-glass text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+        <input id="searchInput" type="search" placeholder="Fayl, başlıq və ya tarix axtar..."
+          class="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:border-sky-500 outline-none" />
+      </div>
+
+      <select id="categoryFilter"
+        class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-medium outline-none cursor-pointer">
+        <option value="ALL">Bütün kateqoriyalar</option>
+      </select>
+
+      <select id="dateFilter"
+        class="px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-medium outline-none cursor-pointer">
+        <option value="ALL">Bütün tarixlər</option>
+      </select>
+
+      <div class="flex rounded-lg border border-slate-300 overflow-hidden bg-slate-50 font-medium">
+        <button type="button" data-status-tab="ALL" class="status-tab px-2.5 py-1.5 bg-sky-600 text-white cursor-pointer">Hamısı</button>
+        <button type="button" data-status-tab="pending" class="status-tab px-2.5 py-1.5 text-slate-700 hover:bg-slate-200 cursor-pointer">Gözləyən</button>
+        <button type="button" data-status-tab="ready" class="status-tab px-2.5 py-1.5 text-slate-700 hover:bg-slate-200 cursor-pointer">Hazır</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Əsas 2 Sütunlu Sahə -->
+  <main class="flex-1 max-w-[1440px] w-full mx-auto grid grid-cols-1 lg:grid-cols-12">
+
+    <!-- Sol: Tarixə Görə Qruplaşdırılmış Tək-Tək Fayllar -->
+    <aside class="lg:col-span-5 xl:col-span-4 border-r border-slate-200 bg-white p-3 space-y-4 max-h-[calc(100vh-140px)] overflow-y-auto">
+      <div id="groupedList" class="space-y-4"></div>
+    </aside>
+
+    <!-- Sağ: Tək Fayl Redaktoru + AI Düzəliş Alətləri -->
+    <section class="lg:col-span-7 xl:col-span-8 p-4 max-h-[calc(100vh-140px)] overflow-y-auto">
+      <div id="emptyState" class="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center text-sm text-slate-500">
+        Sol siyahıdan bir fayl seçin və ya yuxarıdan <strong>JSON Seç / Qovluq Seç</strong> ilə scraper nəticələrini yükləyin.
+      </div>
+
+      <div id="editorCard" class="hidden bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+        <!-- Fayl Başlığı -->
+        <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 text-xs">
+              <span id="edFileBadge" class="mono text-[11px] font-semibold px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 truncate max-w-[280px]"></span>
+              <span id="edStatusBadge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full"></span>
+            </div>
+            <div class="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
+              <span id="edDateLabel"></span>
+              <a id="edSourceLink" href="#" target="_blank" rel="noopener noreferrer" class="text-sky-700 hover:underline hidden">
+                Mənbəyə bax <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i>
+              </a>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5 text-xs">
+            <button type="button" onclick="downloadSingleFile()"
+              class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-medium cursor-pointer transition">
+              <i class="fa-solid fa-file-arrow-down mr-1"></i> Bu faylı yüklə
+            </button>
+            <button type="button" onclick="openDeleteModal()"
+              class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-medium cursor-pointer transition">
+              <i class="fa-regular fa-trash-can mr-1"></i> Sil
+            </button>
+          </div>
+        </div>
+
+        <!-- Süni İntellektlə Düzəliş Zolağı -->
+        <div class="px-4 py-3 bg-indigo-50/60 border-b border-indigo-100 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-bold text-indigo-900">
+              <i class="fa-solid fa-wand-magic-sparkles mr-1"></i> Süni İntellekt (AI) Düzəlişi
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <button type="button" onclick="copyAiPrompt()"
+                class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer transition">
+                <i class="fa-regular fa-copy mr-1"></i> AI Promptu Kopyala
+              </button>
+              <button type="button" onclick="toggleAiPasteBox()"
+                class="px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-900 font-semibold cursor-pointer transition">
+                <i class="fa-solid fa-paste mr-1"></i> AI Cavabını Yapışdır
+              </button>
+            </div>
+          </div>
+
+          <div id="aiPasteBox" class="hidden space-y-2 pt-1">
+            <textarea id="aiPasteInput" rows="5" placeholder='AI-dən qayıdan JSON cavabını (və ya düzəldilmiş mətni) bura yapışdırın...'
+              class="w-full mono text-xs p-2.5 rounded-lg border border-indigo-300 bg-white outline-none focus:border-indigo-500"></textarea>
+            <div class="flex items-center justify-end gap-2 text-xs">
+              <button type="button" onclick="toggleAiPasteBox(false)"
+                class="px-3 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 cursor-pointer">Bağla</button>
+              <button type="button" onclick="applyAiResponse()"
+                class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer">Sahələrə Tətbiq Et</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Forma Sahələri -->
+        <div class="p-4 space-y-3 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Tarix</label>
+              <input id="edDate" type="date"
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none bg-white" />
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Kateqoriya</label>
+              <input id="edCategory" type="text" list="categoryOptions" placeholder="Məs: Biznes"
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none bg-white" />
+              <datalist id="categoryOptions">
+                <option value="Biznes"></option>
+                <option value="İqtisadiyyat"></option>
+                <option value="Siyasət"></option>
+                <option value="Texnologiya"></option>
+                <option value="Dünya"></option>
+                <option value="İdman"></option>
+                <option value="Elm"></option>
+                <option value="Gündəm"></option>
+              </datalist>
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Sayt / Mənbə Adı</label>
+              <input id="edSiteName" type="text" placeholder="Məs: BBC / 24NEWSGLOBAL"
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none bg-white" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Başlıq</label>
+            <input id="edTitle" type="text"
+              class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none text-sm font-medium bg-white" />
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Şəkil URL</label>
+              <input id="edImageUrl" type="url" placeholder="https://..."
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none bg-white" />
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Keçid (URL)</label>
+              <input id="edUrl" type="url" placeholder="https://..."
+                class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none bg-white" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Qısa Xülasə</label>
+            <textarea id="edSummary" rows="2"
+              class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none leading-5 bg-white"></textarea>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-slate-700 mb-1">Tam Mətn</label>
+            <textarea id="edBody" rows="10"
+              class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-sky-500 outline-none leading-6 bg-white"></textarea>
+          </div>
+
+          <div class="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+            <button type="button" onclick="saveCurrent('pending')"
+              class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-semibold cursor-pointer transition">
+              <i class="fa-regular fa-floppy-disk mr-1"></i> Qaralama Yadda Saxla
+            </button>
+            <button type="button" onclick="saveCurrent('ready')"
+              class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer transition">
+              <i class="fa-solid fa-check mr-1"></i> Hazır Et (Sayta Əlavə Et)
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Xüsusi Silmə Təsdiq Modalı -->
+  <div id="deleteModal" class="hidden fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4 shadow-xl">
+      <div class="space-y-1">
+        <h3 class="text-sm font-bold text-slate-900">Bu faylı siyahıdan silmək istəyirsiniz?</h3>
+        <p id="deleteModalName" class="text-xs text-slate-500 break-all"></p>
+      </div>
+      <div class="flex items-center justify-end gap-2 text-xs">
+        <button type="button" onclick="closeDeleteModal()"
+          class="px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer">Ləğv et</button>
+        <button type="button" onclick="confirmDelete()"
+          class="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer">Bəli, sil</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const EDITS_STORAGE_KEY = '24news_file_panel_edits_v1';
+    const DELETED_STORAGE_KEY = '24news_file_panel_deleted_v1';
+
+    const MONTHS_AZ = [
+      'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'İyun',
+      'İyul', 'Avqust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr'
+    ];
+
+    let allFiles = [];
+    let selectedKey = null;
+    let statusFilter = 'ALL';
+
+    function esc(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function showStatus(type, msg) {
+      const bar = document.getElementById('statusBar');
+      bar.textContent = msg;
+      bar.className = `px-4 py-2 text-xs font-medium border-b ${
+        type === 'ok'
+          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          : type === 'info'
+          ? 'bg-sky-50 border-sky-200 text-sky-800'
+          : 'bg-rose-50 border-rose-200 text-rose-800'
+      }`;
+      bar.classList.remove('hidden');
+    }
+
+    function slugify(text) {
+      const map = {
+        'ə': 'e', 'Ə': 'e', 'ğ': 'g', 'Ğ': 'g', 'ı': 'i', 'İ': 'i',
+        'ö': 'o', 'Ö': 'o', 'ş': 's', 'Ş': 's', 'ü': 'u', 'Ü': 'u',
+        'ç': 'c', 'Ç': 'c'
+      };
+      return String(text || '')
+        .split('')
+        .map((c) => map[c] || c)
+        .join('')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 42) || 'xeber';
+    }
+
+    function normalizeDate(rawDate) {
+      const dNow = new Date();
+      const padIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (!rawDate) return padIso(dNow);
+      const s = String(rawDate).trim();
+      const m1 = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (m1) return `${m1[1]}-${m1[2].padStart(2, '0')}-${m1[3].padStart(2, '0')}`;
+      const m2 = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4})/);
+      if (m2) return `${m2[3]}-${m2[2].padStart(2, '0')}-${m2[1].padStart(2, '0')}`;
+      const parsed = new Date(s);
+      return Number.isNaN(parsed.getTime()) ? padIso(dNow) : padIso(parsed);
+    }
+
+    function formatDateAz(isoDay) {
+      const [y, m, d] = String(isoDay || '').split('-').map(Number);
+      if (!y || !m || !d) return isoDay || 'Tarixsiz';
+      return `${d} ${MONTHS_AZ[m - 1] || m} ${y}`;
+    }
+
+    function detectCategory(item) {
+      const explicit = String(item.category || item.section || '').trim();
+      if (explicit && !['news', 'general', 'other', 'digər', 'xəbər'].includes(explicit.toLowerCase())) {
+        return explicit;
+      }
+      const text = `${item.title || ''} ${item.summary || ''} ${item.body || item.content || ''}`.toLowerCase();
+      if (/(biznes|business|şirkət|bank|iqtisad|economy|neft|dollar|manat|bazar|market|invest|finance)/.test(text)) return 'Biznes';
+      if (/(siyasət|politic|prezident|parlament|nazir|hökumət|seçki|election)/.test(text)) return 'Siyasət';
+      if (/(texnologiya|tech|süni intellekt|google|apple|microsoft|smartfon|kiber|proqram)/.test(text)) return 'Texnologiya';
+      if (/(idman|sport|futbol|football|uefa|fifa|çempion)/.test(text)) return 'İdman';
+      if (/(elm|science|nasa|kosmos|tədqiqat|səhiyyə|health)/.test(text)) return 'Elm';
+      if (/(dünya|world|avropa|abş|rusiya|türkiyə|ukrayna)/.test(text)) return 'Dünya';
+      return 'Gündəm';
+    }
+
+    function getEditsMap() {
+      try { return JSON.parse(localStorage.getItem(EDITS_STORAGE_KEY) || '{}'); } catch { return {}; }
+    }
+
+    function saveEditsMap(map) {
+      try {
+        localStorage.setItem(EDITS_STORAGE_KEY, JSON.stringify(map));
+      } catch {
+        showStatus('err', 'Brauzer yaddaşı doludur — hazır faylları "sites.json" kimi yükləyin.');
+      }
+    }
+
+    function getDeletedSet() {
+      try { return new Set(JSON.parse(localStorage.getItem(DELETED_STORAGE_KEY) || '[]')); } catch { return new Set(); }
+    }
+
+    function saveDeletedSet(set) {
+      try { localStorage.setItem(DELETED_STORAGE_KEY, JSON.stringify([...set])); } catch {}
+    }
+
+    function buildRecord(raw, idx, sourceFileName) {
+      const date = normalizeDate(raw.date || raw.publishedAt || raw.pubDate || raw.createdAt || raw.scrapedAt);
+      const category = detectCategory(raw);
+      const title = String(raw.title || raw.headline || raw.name || 'Başlıqsız').replace(/\s+/g, ' ').trim();
+      const url = String(raw.url || raw.link || raw.sourceUrl || '').trim();
+      const key = String(raw.filePath || raw.id || url || `${date}-${slugify(title)}-${idx}`);
+      const fileName = raw.fileName || sourceFileName || `${String(idx + 1).padStart(2, '0')}-${slugify(title)}.json`;
+
+      const base = {
+        key,
+        id: String(raw.id || `item-${idx + 1}`),
+        fileName,
+        filePath: raw.filePath || '',
+        siteName: String(raw.siteName || raw.source || '').trim(),
+        title,
+        summary: String(raw.summary || raw.description || '').trim(),
+        body: String(raw.body || raw.content || raw.text || raw.description || '').replace(/\r\n?/g, '\n').trim(),
+        imageUrl: String(raw.imageUrl || raw.image || raw.thumbnail || '').trim(),
+        url,
+        category,
+        date,
+        dateLabel: formatDateAz(date),
+        createdAt: raw.createdAt || raw.publishedAt || `${date}T00:00:00.000Z`,
+        aiStatus: raw.aiStatus === 'ready' ? 'ready' : 'pending',
+        loaded: Boolean(raw.body || raw.content || raw.text || !raw.filePath)
+      };
+
+      const saved = getEditsMap()[key];
+      if (saved) {
+        return { ...base, ...saved, dateLabel: formatDateAz(saved.date || base.date), loaded: true };
+      }
+      return base;
+    }
+
+    function setDataset(records) {
+      const deleted = getDeletedSet();
+      const unique = new Map();
+      for (const r of records) {
+        if (deleted.has(r.key)) continue;
+        unique.set(r.key, r);
+      }
+
+      allFiles = [...unique.values()].sort((a, b) => {
+        const dCmp = String(b.date).localeCompare(String(a.date));
+        if (dCmp !== 0) return dCmp;
+        return String(a.fileName).localeCompare(String(b.fileName));
+      });
+
+      populateFilters();
+      updateStats();
+      renderGroupedList();
+    }
+
+    function updateStats() {
+      const readyCount = allFiles.filter((f) => f.aiStatus === 'ready').length;
+      document.getElementById('statTotal').textContent = allFiles.length;
+      document.getElementById('statReady').textContent = readyCount;
+      document.getElementById('statPending').textContent = allFiles.length - readyCount;
+      document.getElementById('exportReadyCount').textContent = readyCount;
+    }
+
+    function populateFilters() {
+      const catSel = document.getElementById('categoryFilter');
+      const prevCat = catSel.value || 'ALL';
+      const catCounts = {};
+      for (const f of allFiles) {
+        catCounts[f.category] = (catCounts[f.category] || 0) + 1;
+      }
+      catSel.innerHTML = `<option value="ALL">Bütün kateqoriyalar (${allFiles.length})</option>` +
+        Object.entries(catCounts)
+          .sort((a, b) => b[1] - a[1])
+          .map(([cat, count]) => `<option value="${esc(cat)}">${esc(cat)} (${count})</option>`)
+          .join('');
+      if ([...catSel.options].some((o) => o.value === prevCat)) catSel.value = prevCat;
+
+      const dateSel = document.getElementById('dateFilter');
+      const prevDate = dateSel.value || 'ALL';
+      const dateCounts = {};
+      for (const f of allFiles) {
+        dateCounts[f.date] = (dateCounts[f.date] || 0) + 1;
+      }
+      dateSel.innerHTML = `<option value="ALL">Bütün tarixlər (${Object.keys(dateCounts).length} gün)</option>` +
+        Object.entries(dateCounts)
+          .sort((a, b) => b[0].localeCompare(a[0]))
+          .map(([d, count]) => `<option value="${esc(d)}">${esc(formatDateAz(d))} (${count})</option>`)
+          .join('');
+      if ([...dateSel.options].some((o) => o.value === prevDate)) dateSel.value = prevDate;
+    }
+
+    function renderGroupedList() {
+      const box = document.getElementById('groupedList');
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      const catF = document.getElementById('categoryFilter').value;
+      const dateF = document.getElementById('dateFilter').value;
+
+      const filtered = allFiles.filter((f) => {
+        if (catF !== 'ALL' && f.category !== catF) return false;
+        if (dateF !== 'ALL' && f.date !== dateF) return false;
+        if (statusFilter !== 'ALL' && f.aiStatus !== statusFilter) return false;
+        if (q) {
+          const h = `${f.title} ${f.fileName} ${f.category} ${f.dateLabel} ${f.siteName}`.toLowerCase();
+          if (!h.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        box.innerHTML = '<div class="text-xs text-slate-400 text-center p-6 border border-dashed border-slate-200 rounded-xl">Uyğun fayl tapılmadı.</div>';
+        return;
+      }
+
+      // Tarixə görə qruplaşdır
+      const groups = new Map();
+      for (const f of filtered) {
+        if (!groups.has(f.date)) groups.set(f.date, []);
+        groups.get(f.date).push(f);
+      }
+
+      box.innerHTML = [...groups.entries()].map(([dateIso, items]) => {
+        const catCounts = {};
+        for (const it of items) {
+          catCounts[it.category] = (catCounts[it.category] || 0) + 1;
+        }
+        const catSummary = Object.entries(catCounts).map(([c, n]) => `${esc(c)}: ${n}`).join(' · ');
+
+        const rowsHtml = items.map((item) => {
+          const isSel = item.key === selectedKey;
+          const isReady = item.aiStatus === 'ready';
+          return `
+            <button type="button" data-file-key="${esc(item.key)}"
+              class="file-row w-full text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                isSel ? 'border-sky-600 bg-sky-50' : 'border-slate-200 bg-white hover:bg-slate-50'
+              }">
+              <div class="flex items-center justify-between gap-2 text-[10px] mb-1">
+                <span class="font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">${esc(item.category)}</span>
+                ${isReady
+                  ? '<span class="font-semibold text-emerald-700"><i class="fa-solid fa-check mr-0.5"></i> Hazır</span>'
+                  : '<span class="text-amber-700 font-medium">Gözləyir</span>'}
+              </div>
+              <div class="text-xs font-semibold text-slate-900 leading-snug line-clamp-2">${esc(item.title)}</div>
+              <div class="mono text-[10px] text-slate-400 mt-1 truncate">
+                <i class="fa-regular fa-file-code mr-1"></i>${esc(item.fileName)}
+              </div>
+            </button>
+          `;
+        }).join('');
+
+        return `
+          <div class="space-y-2">
+            <div class="sticky top-0 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-slate-900">
+                  <i class="fa-regular fa-calendar mr-1 text-sky-600"></i>${esc(formatDateAz(dateIso))}
+                </span>
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-300 text-slate-700">
+                  ${items.length} fayl
+                </span>
+              </div>
+              <div class="text-[10px] text-slate-600 mt-0.5">${catSummary}</div>
+            </div>
+            <div class="space-y-1.5 pl-1">${rowsHtml}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function selectFile(key) {
+      const idx = allFiles.findIndex((f) => f.key === key);
+      if (idx === -1) return;
+      selectedKey = key;
+      let item = allFiles[idx];
+
+      // Manifest-dən gəlibsə və mətn hələ çəkilməyibsə, həmin tək faylı oxu
+      if (!item.loaded && item.filePath) {
+        try {
+          const res = await fetch(`./${item.filePath}?v=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) {
+            const full = await res.json();
+            item = {
+              ...item,
+              summary: String(full.summary || item.summary || '').trim(),
+              body: String(full.body || full.content || full.text || '').trim(),
+              imageUrl: String(full.imageUrl || item.imageUrl || '').trim(),
+              url: String(full.url || item.url || '').trim(),
+              siteName: String(full.siteName || item.siteName || '').trim(),
+              loaded: true
+            };
+            allFiles[idx] = item;
+          }
+        } catch {}
+      }
+
+      document.getElementById('emptyState').classList.add('hidden');
+      document.getElementById('editorCard').classList.remove('hidden');
+
+      document.getElementById('edFileBadge').textContent = item.fileName;
+      document.getElementById('edDateLabel').textContent = `${item.dateLabel} · ${item.category}`;
+
+      const srcLink = document.getElementById('edSourceLink');
+      if (item.url) {
+        srcLink.href = item.url;
+        srcLink.classList.remove('hidden');
+      } else {
+        srcLink.classList.add('hidden');
+      }
+
+      const stBadge = document.getElementById('edStatusBadge');
+      if (item.aiStatus === 'ready') {
+        stBadge.textContent = 'Hazır';
+        stBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+      } else {
+        stBadge.textContent = 'Gözləyir';
+        stBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800';
+      }
+
+      document.getElementById('edDate').value = item.date;
+      document.getElementById('edCategory').value = item.category;
+      document.getElementById('edSiteName').value = item.siteName;
+      document.getElementById('edTitle').value = item.title;
+      document.getElementById('edImageUrl').value = item.imageUrl;
+      document.getElementById('edUrl').value = item.url;
+      document.getElementById('edSummary').value = item.summary;
+      document.getElementById('edBody').value = item.body;
+      document.getElementById('aiPasteBox').classList.add('hidden');
+      document.getElementById('aiPasteInput').value = '';
+
+      renderGroupedList();
+    }
+
+    function readEditorForm() {
+      const date = document.getElementById('edDate').value || normalizeDate('');
+      return {
+        date,
+        dateLabel: formatDateAz(date),
+        category: document.getElementById('edCategory').value.trim() || 'Gündəm',
+        siteName: document.getElementById('edSiteName').value.trim(),
+        title: document.getElementById('edTitle').value.trim() || 'Başlıqsız',
+        imageUrl: document.getElementById('edImageUrl').value.trim(),
+        url: document.getElementById('edUrl').value.trim(),
+        summary: document.getElementById('edSummary').value.trim(),
+        body: document.getElementById('edBody').value.trim()
+      };
+    }
+
+    function saveCurrent(nextStatus) {
+      const idx = allFiles.findIndex((f) => f.key === selectedKey);
+      if (idx === -1) return;
+
+      const form = readEditorForm();
+      const updated = {
+        ...allFiles[idx],
+        ...form,
+        aiStatus: nextStatus,
+        loaded: true,
+        updatedAt: new Date().toISOString()
+      };
+      allFiles[idx] = updated;
+
+      const edits = getEditsMap();
+      edits[updated.key] = updated;
+      saveEditsMap(edits);
+
+      allFiles.sort((a, b) => {
+        const dCmp = String(b.date).localeCompare(String(a.date));
+        if (dCmp !== 0) return dCmp;
+        return String(a.fileName).localeCompare(String(b.fileName));
+      });
+
+      populateFilters();
+      updateStats();
+      selectFile(updated.key);
+      showStatus('ok', nextStatus === 'ready'
+        ? `"${updated.fileName}" hazır edildi və sayta göndərmə siyahısına əlavə olundu.`
+        : `"${updated.fileName}" qaralama kimi yadda saxlandı.`);
+    }
+
+    async function copyAiPrompt() {
+      const form = readEditorForm();
+      const prompt = [
+        'Aşağıdakı xəbər məlumatını redaktə et, imla xətalarını və lazımsız reklam/texniki sətirləri təmizlə.',
+        'Dəqiq və aydın Azərbaycan dilində (və ya mənbə dilində saxlanmalıdırsa qeyd olunan formada) hazırla.',
+        'Cavabı YALNIZ aşağıdakı JSON formatında qaytar:',
+        '{',
+        '  "title": "Düzəldilmiş başlıq",',
+        '  "category": "Biznes | İqtisadiyyat | Siyasət | Texnologiya | Dünya | İdman | Elm | Gündəm",',
+        '  "summary": "1-2 cümləlik qısa xülasə",',
+        '  "body": "Təmizlənmiş tam mətn"',
+        '}',
+        '',
+        `Tarix: ${form.dateLabel}`,
+        `Kateqoriya: ${form.category}`,
+        `Başlıq: ${form.title}`,
+        `Mətn:\n${form.body || form.summary}`
+      ].join('\n');
+
+      try {
+        await navigator.clipboard.writeText(prompt);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = prompt;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      document.getElementById('aiPasteBox').classList.remove('hidden');
+      showStatus('ok', 'AI promptu kopyalandı. Süni intellektin cavabını aşağıdakı xanaya yapışdırın.');
+    }
+
+    function toggleAiPasteBox(force) {
+      const box = document.getElementById('aiPasteBox');
+      if (typeof force === 'boolean') box.classList.toggle('hidden', !force);
+      else box.classList.toggle('hidden');
+    }
+
+    function applyAiResponse() {
+      let text = document.getElementById('aiPasteInput').value.trim();
+      if (!text) return;
+
+      const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+      if (fence) text = fence[1].trim();
+
+      if (text.startsWith('{')) {
+        try {
+          const obj = JSON.parse(text);
+          if (obj.title) document.getElementById('edTitle').value = String(obj.title).trim();
+          if (obj.category) document.getElementById('edCategory').value = String(obj.category).trim();
+          if (obj.summary) document.getElementById('edSummary').value = String(obj.summary).trim();
+          if (obj.body) document.getElementById('edBody').value = String(obj.body).trim();
+          document.getElementById('aiPasteBox').classList.add('hidden');
+          showStatus('ok', 'AI cavabı sahələrə tətbiq olundu. Yoxlayıb "Hazır Et" düyməsini basın.');
+          return;
+        } catch {}
+      }
+
+      document.getElementById('edBody').value = text;
+      document.getElementById('aiPasteBox').classList.add('hidden');
+      showStatus('ok', 'Mətn "Tam Mətn" xanasına yerləşdirildi.');
+    }
+
+    function downloadJsonFile(name, data) {
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function downloadSingleFile() {
+      const item = allFiles.find((f) => f.key === selectedKey);
+      if (!item) return;
+      const form = readEditorForm();
+      const payload = {
+        id: item.id,
+        siteName: form.siteName,
+        title: form.title,
+        summary: form.summary,
+        body: form.body,
+        imageUrl: form.imageUrl,
+        url: form.url,
+        category: form.category,
+        date: form.date,
+        createdAt: item.createdAt,
+        aiStatus: item.aiStatus
+      };
+      downloadJsonFile(item.fileName || `${slugify(form.title)}.json`, payload);
+      showStatus('ok', `${item.fileName} yükləndi.`);
+    }
+
+    function downloadSiteJson() {
+      const ready = allFiles.filter((f) => f.aiStatus === 'ready');
+      if (!ready.length) {
+        showStatus('err', 'Hələ "Hazır" edilmiş fayl yoxdur. Əvvəlcə faylı açıb "Hazır Et" basın.');
+        return;
+      }
+      const payload = ready.map((f) => ({
+        id: f.id,
+        siteName: f.siteName,
+        title: f.title,
+        summary: f.summary,
+        body: f.body,
+        imageUrl: f.imageUrl,
+        url: f.url,
+        category: f.category,
+        date: f.date,
+        createdAt: `${f.date}T12:00:00.000Z`
+      }));
+      downloadJsonFile('sites.json', payload);
+      showStatus('ok', `${payload.length} hazır məqalə "sites.json" kimi yükləndi.`);
+    }
+
+    function openDeleteModal() {
+      const item = allFiles.find((f) => f.key === selectedKey);
+      if (!item) return;
+      document.getElementById('deleteModalName').textContent = item.fileName;
+      document.getElementById('deleteModal').classList.remove('hidden');
+    }
+
+    function closeDeleteModal() {
+      document.getElementById('deleteModal').classList.add('hidden');
+    }
+
+    function confirmDelete() {
+      if (!selectedKey) return;
+      const deleted = getDeletedSet();
+      deleted.add(selectedKey);
+      saveDeletedSet(deleted);
+      allFiles = allFiles.filter((f) => f.key !== selectedKey);
+      selectedKey = null;
+      closeDeleteModal();
+      document.getElementById('editorCard').classList.add('hidden');
+      document.getElementById('emptyState').classList.remove('hidden');
+      populateFilters();
+      updateStats();
+      renderGroupedList();
+      showStatus('info', 'Fayl siyahıdan çıxarıldı.');
+    }
+
+    async function handleFileSelect(ev) {
+      const files = [...(ev.target.files || [])].filter((f) => f.name.endsWith('.json') && f.name !== 'manifest.json');
+      if (!files.length) return;
+
+      const records = [];
+      let idx = 0;
+      for (const file of files) {
+        try {
+          const parsed = JSON.parse(await file.text());
+          const arr = Array.isArray(parsed)
+            ? parsed
+            : (Array.isArray(parsed?.articles) ? parsed.articles
+              : (Array.isArray(parsed?.items) ? parsed.items
+                : (Array.isArray(parsed?.sites) ? parsed.sites : [parsed])));
+          for (const raw of arr) {
+            if (raw && typeof raw === 'object') {
+              const singleName = arr.length === 1 ? file.name : '';
+              records.push(buildRecord(raw, idx++, singleName));
+            }
+          }
+        } catch {}
+      }
+
+      setDataset(records);
+      showStatus('ok', `${records.length} fayl tarixə və kateqoriyaya görə ayrıldı.`);
+      ev.target.value = '';
+    }
+
+    async function tryAutoLoad() {
+      // 1) Əvvəlcə split-by-date.js-in yaratdığı data/manifest.json-u yoxla
+      try {
+        const res = await fetch(`./data/manifest.json?v=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const manifest = await res.json();
+          if (Array.isArray(manifest.files) && manifest.files.length) {
+            setDataset(manifest.files.map((f, i) => buildRecord(f, i, f.fileName)));
+            showStatus('ok', `data/manifest.json oxundu — ${manifest.files.length} tək-tək fayl yükləndi.`);
+            return;
+          }
+        }
+      } catch {}
+
+      // 2) Olmasa birbaşa raw-data.json / admin-inbox.json / sites.json-u yoxla
+      for (const fallback of ['./raw-data.json', './admin-inbox.json', './sites.json']) {
+        try {
+          const res = await fetch(`${fallback}?v=${Date.now()}`, { cache: 'no-store' });
+          if (!res.ok) continue;
+          const parsed = await res.json();
+          const arr = Array.isArray(parsed) ? parsed : (parsed.articles || parsed.items || parsed.sites || []);
+          if (arr.length) {
+            setDataset(arr.map((f, i) => buildRecord(f, i, '')));
+            showStatus('info', `${fallback} oxundu və ${arr.length} ayrı fayl kimi göstərildi.`);
+            return;
+          }
+        } catch {}
+      }
+
+      showStatus('info', 'Avtomatik fayl tapılmadı. Yuxarıdan "JSON Seç" və ya "Qovluq Seç" düyməsini basın.');
+    }
+
+    // Hadisə dinləyiciləri
+    document.getElementById('groupedList').addEventListener('click', (e) => {
+      const btn = e.target.closest('.file-row');
+      if (btn) selectFile(btn.dataset.fileKey);
+    });
+
+    document.getElementById('searchInput').addEventListener('input', renderGroupedList);
+    document.getElementById('categoryFilter').addEventListener('change', renderGroupedList);
+    document.getElementById('dateFilter').addEventListener('change', renderGroupedList);
+
+    document.querySelectorAll('.status-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        statusFilter = btn.dataset.statusTab;
+        document.querySelectorAll('.status-tab').forEach((b) => {
+          b.className = 'status-tab px-2.5 py-1.5 text-slate-700 hover:bg-slate-200 cursor-pointer';
+        });
+        btn.className = 'status-tab px-2.5 py-1.5 bg-sky-600 text-white cursor-pointer';
+        renderGroupedList();
+      });
+    });
+
+    tryAutoLoad();
+  </script>
+</body>
+</html>
