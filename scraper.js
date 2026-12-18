@@ -4,6 +4,7 @@ const path = require('path');
 const ROOT_DIR = process.cwd();
 const SITES_PATH = path.join(ROOT_DIR, 'sites.json');
 const ADMIN_INBOX_PATH = path.join(ROOT_DIR, 'admin-inbox.json');
+const ARTICLES_DIR = path.join(ROOT_DIR, 'articles'); // Hər məqalə üçün ayrı JSON qovluğu
 const CUSTOM_ARTICLES_PATH = path.join(ROOT_DIR, 'custom-articles.json');
 const SITEMAP_PATH = path.join(ROOT_DIR, 'sitemap.xml');
 const ROBOTS_PATH = path.join(ROOT_DIR, 'robots.txt');
@@ -13,9 +14,13 @@ const SCRAPER_API_URL = (process.env.SCRAPER_API_URL || '').replace(/\/+$/, '');
 const ADMIN_INBOX_API_URL = (process.env.ADMIN_INBOX_API_URL || '').trim();
 const ADMIN_TEST_SECRET = (process.env.ADMIN_TEST_SECRET || '').trim();
 
-const MAX_AGE_DAYS = Number(process.env.MAX_AGE_DAYS || 2);
-const MAX_AGE_MS = MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+const TIMEZONE = (process.env.TIMEZONE || 'Asia/Baku').trim();
 const MAX_ITEMS_PER_SITE = Number(process.env.MAX_ITEMS_PER_SITE || 50);
+
+const MONTHS_AZ = [
+  'yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun',
+  'iyul', 'avqust', 'sentyabr', 'oktyabr', 'noyabr', 'dekabr'
+];
 
 const BOT_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
@@ -111,6 +116,36 @@ function slugifyTitle(title = '', id = '') {
   return `${replaced || 'news'}-${shortId}`;
 }
 
+function getDayKey(dateInput) {
+  const d = typeof dateInput === 'number' ? new Date(dateInput) : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(d);
+  const year = parts.find((p) => p.type === 'year')?.value;
+  const month = parts.find((p) => p.type === 'month')?.value;
+  const day = parts.find((p) => p.type === 'day')?.value;
+  return (year && month && day) ? `${year}-${month}-${day}` : '';
+}
+
+function formatAzDayLabel(dayKey) {
+  const [, m, d] = String(dayKey || '').split('-').map(Number);
+  if (!m || !d) return dayKey;
+  return `${d} ${MONTHS_AZ[m - 1] || m}`;
+}
+
+// Yalnız gələcək tarix xətalarını bloklayır — köhnə məlumatlar silinmir
+function isValidPastOrPresentDate(dateInput) {
+  if (!dateInput) return true;
+  const parsedMs = typeof dateInput === 'number' ? dateInput : Date.parse(dateInput);
+  if (Number.isNaN(parsedMs)) return true;
+  const maxFutureMs = Date.now() + 2 * 60 * 60 * 1000;
+  return parsedMs <= maxFutureMs;
+}
+
 function parseFeedItems(xmlText = '', feedUrl = '') {
   const rssBlocks = [...xmlText.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)];
   const atomBlocks = [...xmlText.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/gi)];
@@ -144,14 +179,6 @@ function parseFeedItems(xmlText = '', feedUrl = '') {
       return { title, link, feedText, pubDate };
     })
     .filter((x) => x.title && x.link);
-}
-
-function isWithinMaxAge(dateStr, cutoffMs) {
-  if (!dateStr) return true;
-  const parsedMs = Date.parse(dateStr);
-  if (Number.isNaN(parsedMs)) return true;
-  const maxFutureMs = Date.now() + 2 * 60 * 60 * 1000;
-  return parsedMs >= cutoffMs && parsedMs <= maxFutureMs;
 }
 
 async function fetchTextWithTimeout(url, timeoutMs = 15000) {
@@ -240,6 +267,61 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+function extractArticlesFromInbox(inboxData) {
+  if (Array.isArray(inboxData)) return inboxData;
+  if (!inboxData || typeof inboxData !== 'object') return [];
+  if (Array.isArray(inboxData.articles)) return inboxData.articles;
+
+  if (inboxData.fayl && typeof inboxData.fayl === 'object') {
+    const items = [];
+    for (const categoriesObj of Object.values(inboxData.fayl)) {
+      if (!categoriesObj || typeof categoriesObj !== 'object') continue;
+      for (const list of Object.values(categoriesObj)) {
+        if (Array.isArray(list)) items.push(...list);
+      }
+    }
+    return items;
+  }
+
+  return [];
+}
+
+// Bütün günləri qoruyaraq "fayl" -> "gün" -> "kateqoriya" strukturu yaradır
+function buildGroupedFayl(articles) {
+  const fayl = {};
+  const dayGroups = new Map();
+
+  for (const art of articles) {
+    const ts = parseTimestamp(art.publishedAt || art.date);
+    const dayKey = ts ? getDayKey(ts) : getDayKey(Date.now());
+
+    if (!dayGroups.has(dayKey)) {
+      dayGroups.set(dayKey, {});
+    }
+    const cat = decodeEntities(art.category || 'Top Stories') || 'Top Stories';
+    const dayBucket = dayGroups.get(dayKey);
+    if (!dayBucket[cat]) {
+      dayBucket[cat] = [];
+    }
+    dayBucket[cat].push(art);
+  }
+
+  // Ən yeni günlər üstdə olsun
+  const sortedDayKeys = [...dayGroups.keys()].sort((a, b) => b.localeCompare(a));
+  let totalCount = 0;
+
+  for (const dayKey of sortedDayKeys) {
+    const dayLabel = formatAzDayLabel(dayKey);
+    const categoriesObj = dayGroups.get(dayKey);
+    fayl[dayLabel] = categoriesObj;
+    for (const list of Object.values(categoriesObj)) {
+      totalCount += list.length;
+    }
+  }
+
+  return { fayl, totalCount, dayLabels: sortedDayKeys.map(formatAzDayLabel) };
+}
+
 function formatDate(dateStr) {
   const d = dateStr ? new Date(dateStr) : new Date();
   if (Number.isNaN(d.getTime())) {
@@ -253,16 +335,37 @@ function parseTimestamp(dateStr) {
   return Number.isNaN(ms) ? 0 : ms;
 }
 
-// Qovluq yaratmadan birbaşa admin panelin oxuyacağı fayla və/və ya endpoint-ə göndərir
+// Hər bir məqaləni articles/ qovluğunda öz slug-ı ilə ayrı JSON faylı kimi saxlayır
+function saveIndividualArticleJsons(articles) {
+  fs.mkdirSync(ARTICLES_DIR, { recursive: true });
+  let savedCount = 0;
+
+  for (const art of articles) {
+    const cleanSlug = String(art.slug || slugifyTitle(art.title, art.id)).replace(/\.html$/i, '');
+    if (!cleanSlug) continue;
+
+    const filePath = path.join(ARTICLES_DIR, `${cleanSlug}.json`);
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, `${JSON.stringify(art, null, 2)}\n`, 'utf8');
+      savedCount++;
+    }
+  }
+
+  console.log(`[ARTICLES] ${savedCount} yeni ayrı JSON faylı "${ARTICLES_DIR}" qovluğunda yaradıldı.`);
+}
+
 async function sendToAdminPanel(articles) {
+  const { fayl, totalCount, dayLabels } = buildGroupedFayl(articles);
+
   const payload = {
     updatedAt: new Date().toISOString(),
-    count: articles.length,
-    articles
+    days: dayLabels,
+    count: totalCount,
+    fayl
   };
 
   fs.writeFileSync(ADMIN_INBOX_PATH, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-  console.log(`[ADMIN] ${articles.length} məqalə birbaşa "${ADMIN_INBOX_PATH}" faylına ötürüldü (yeni qovluq yaradılmadı).`);
+  console.log(`[ADMIN] ${totalCount} məqalə (${dayLabels.length} gün) "${ADMIN_INBOX_PATH}" faylına yazıldı.`);
 
   if (ADMIN_INBOX_API_URL) {
     try {
@@ -282,26 +385,54 @@ async function sendToAdminPanel(articles) {
   }
 }
 
+// Köhnə linkləri silmədən sitemap.xml-i yeniləyir
 function generateDynamicSitemap(allArticles) {
   const todayIso = new Date().toISOString().split('T')[0];
-  const urlsXml = [
-    `  <url>\n    <loc>${escHtml(SITE_BASE_URL)}/</loc>\n    <lastmod>${todayIso}</lastmod>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`
-  ];
+  const urlMap = new Map();
 
-  const seenSlugs = new Set();
+  urlMap.set(`${SITE_BASE_URL}/`, {
+    lastmod: todayIso,
+    changefreq: 'daily',
+    priority: '1.0'
+  });
+
+  // Mövcud sitemap.xml-dəki köhnə linkləri qoruyub saxla
+  try {
+    if (fs.existsSync(SITEMAP_PATH)) {
+      const oldXml = fs.readFileSync(SITEMAP_PATH, 'utf8');
+      const urlBlocks = [...oldXml.matchAll(/<url>([\s\S]*?)<\/url>/gi)];
+      for (const b of urlBlocks) {
+        const block = b[1] || '';
+        const loc = decodeEntities((block.match(/<loc>([\s\S]*?)<\/loc>/i) || [])[1] || '');
+        const lastmod = decodeEntities((block.match(/<lastmod>([\s\S]*?)<\/lastmod>/i) || [])[1] || todayIso);
+        if (loc && loc.startsWith(SITE_BASE_URL)) {
+          urlMap.set(loc, {
+            lastmod,
+            changefreq: 'weekly',
+            priority: loc === `${SITE_BASE_URL}/` ? '1.0' : '0.8'
+          });
+        }
+      }
+    }
+  } catch {}
 
   for (const art of allArticles) {
     const cleanSlug = String(art.slug || slugifyTitle(art.title, art.id)).replace(/\.html$/i, '');
-    if (!cleanSlug || seenSlugs.has(cleanSlug)) continue;
-    seenSlugs.add(cleanSlug);
+    if (!cleanSlug) continue;
 
     const lastMod = (art.publishedAt || new Date().toISOString()).split('T')[0];
     const dynamicLoc = `${SITE_BASE_URL}/article.html?slug=${encodeURIComponent(cleanSlug)}`;
 
-    urlsXml.push(
-      `  <url>\n    <loc>${escHtml(dynamicLoc)}</loc>\n    <lastmod>${lastMod}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`
-    );
+    urlMap.set(dynamicLoc, {
+      lastmod: lastMod,
+      changefreq: 'weekly',
+      priority: '0.8'
+    });
   }
+
+  const urlsXml = [...urlMap.entries()].map(([loc, meta]) =>
+    `  <url>\n    <loc>${escHtml(loc)}</loc>\n    <lastmod>${escHtml(meta.lastmod)}</lastmod>\n    <changefreq>${meta.changefreq}</changefreq>\n    <priority>${meta.priority}</priority>\n  </url>`
+  );
 
   const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml.join('\n')}\n</urlset>\n`;
   fs.writeFileSync(SITEMAP_PATH, sitemapXml, 'utf8');
@@ -309,18 +440,16 @@ function generateDynamicSitemap(allArticles) {
   const robotsTxt = `User-agent: *\nAllow: /\n\nSitemap: ${SITE_BASE_URL}/sitemap.xml\n`;
   fs.writeFileSync(ROBOTS_PATH, robotsTxt, 'utf8');
 
-  console.log(`Generated dynamic sitemap.xml (${seenSlugs.size} links) and robots.txt`);
+  console.log(`Generated dynamic sitemap.xml (${urlMap.size} total links) and robots.txt`);
 }
 
 async function run() {
   const nowMs = Date.now();
-  const cutoffMs = nowMs - MAX_AGE_MS;
 
   const sites = readJsonSafe(SITES_PATH, []);
-  const existingInbox = readJsonSafe(ADMIN_INBOX_PATH, { articles: [] });
-  const existingArticles = Array.isArray(existingInbox)
-    ? existingInbox
-    : (Array.isArray(existingInbox?.articles) ? existingInbox.articles : []);
+  const existingInbox = readJsonSafe(ADMIN_INBOX_PATH, {});
+  // Köhnə məlumatlar silinmir — hamısı saxlanılır
+  const existingArticles = extractArticlesFromInbox(existingInbox).filter((art) => art && art.title);
 
   const seenLinks = new Set(
     existingArticles.map((a) => String(a.url || a.link || '').trim()).filter(Boolean)
@@ -340,7 +469,7 @@ async function run() {
     try {
       const xml = await fetchTextWithTimeout(site.rss, 15000);
       const recentItems = parseFeedItems(xml, site.rss)
-        .filter((item) => isWithinMaxAge(item.pubDate, cutoffMs))
+        .filter((item) => isValidPastOrPresentDate(item.pubDate))
         .slice(0, MAX_ITEMS_PER_SITE);
 
       for (let idx = 0; idx < recentItems.length; idx++) {
@@ -350,7 +479,7 @@ async function run() {
 
         const apiData = await enrichWithRenderApi(item.link);
         const rawDate = apiData?.head?.published_time || item.pubDate;
-        if (!isWithinMaxAge(rawDate, cutoffMs)) continue;
+        if (!isValidPastOrPresentDate(rawDate)) continue;
 
         const direct = await extractDirectFromWebpage(item.link);
         const apiBody = decodeEntities(apiData?.deep_data?.pageContent || '');
@@ -401,6 +530,10 @@ async function run() {
     (a, b) => parseTimestamp(b.publishedAt || b.date) - parseTimestamp(a.publishedAt || a.date)
   );
 
+  // Hər məqalə üçün articles/<slug>.json faylı yarat
+  saveIndividualArticleJsons(sortedArticles);
+
+  // Ümumi admin-inbox.json faylını yenilə (köhnələr silinmədən)
   await sendToAdminPanel(sortedArticles);
 
   const customArticles = readJsonSafe(CUSTOM_ARTICLES_PATH, [])
@@ -422,8 +555,9 @@ async function run() {
       };
     });
 
+  saveIndividualArticleJsons(customArticles);
   generateDynamicSitemap([...customArticles, ...sortedArticles]);
-  console.log(`Added ${addedCount} articles (${MAX_AGE_DAYS}-day window). Sent to admin panel: ${sortedArticles.length}`);
+  console.log(`Added ${addedCount} new articles. Total kept in JSON: ${sortedArticles.length}`);
 }
 
 run();
