@@ -4,18 +4,19 @@ const path = require('path');
 const ROOT_DIR = process.cwd();
 const SITES_PATH = path.join(ROOT_DIR, 'sites.json');
 const ADMIN_INBOX_PATH = path.join(ROOT_DIR, 'admin-inbox.json');
-const ARTICLES_DIR = path.join(ROOT_DIR, 'articles'); // Hər məqalə üçün ayrı JSON qovluğu
+const ARTICLES_DIR = path.join(ROOT_DIR, 'articles');
 const CUSTOM_ARTICLES_PATH = path.join(ROOT_DIR, 'custom-articles.json');
 const SITEMAP_PATH = path.join(ROOT_DIR, 'sitemap.xml');
 const ROBOTS_PATH = path.join(ROOT_DIR, 'robots.txt');
 
 const SITE_BASE_URL = (process.env.SITE_BASE_URL || 'https://24newsglobal.com').replace(/\/+$/, '');
 const SCRAPER_API_URL = (process.env.SCRAPER_API_URL || '').replace(/\/+$/, '');
-const ADMIN_INBOX_API_URL = (process.env.ADMIN_INBOX_API_URL || '').trim();
 const ADMIN_TEST_SECRET = (process.env.ADMIN_TEST_SECRET || '').trim();
 
 const TIMEZONE = (process.env.TIMEZONE || 'Asia/Baku').trim();
 const MAX_ITEMS_PER_SITE = Number(process.env.MAX_ITEMS_PER_SITE || 50);
+const MAX_PER_DAY_CATEGORY = Number(process.env.MAX_PER_DAY_CATEGORY || 12); // Hər gün, hər kateqoriyaya max 12 xəbər
+const TARGET_DAYS_COUNT = 2; // Son 2 tam gün (məs: bu gün 20-sidirsə -> 18 və 19)
 
 const MONTHS_AZ = [
   'yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun',
@@ -36,8 +37,16 @@ function stripEmojis(str = '') {
     .replace(/[\uFE0E\uFE0F\u200D\u20E3]/g, '');
 }
 
+function cleanJunkLines(str = '') {
+  return String(str || '')
+    .replace(/This is the title for the native ad\.?/gi, '')
+    .replace(/To play this video you need to enable JavaScript in your browser\.?/gi, '')
+    .replace(/This video can not be played\.?/gi, '')
+    .trim();
+}
+
 function normalizeNewlines(str = '') {
-  return String(str)
+  return cleanJunkLines(String(str || ''))
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]*\n[ \t]*/g, '\n')
     .replace(/\n{2,}/g, '\n')
@@ -116,6 +125,14 @@ function slugifyTitle(title = '', id = '') {
   return `${replaced || 'news'}-${shortId}`;
 }
 
+function categoryToFileName(category = '') {
+  const clean = String(category || 'top-stories')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${clean || 'top-stories'}.json`;
+}
+
 function getDayKey(dateInput) {
   const d = typeof dateInput === 'number' ? new Date(dateInput) : new Date(dateInput);
   if (Number.isNaN(d.getTime())) return '';
@@ -137,13 +154,39 @@ function formatAzDayLabel(dayKey) {
   return `${d} ${MONTHS_AZ[m - 1] || m}`;
 }
 
-// Yalnız gələcək tarix xətalarını bloklayır — köhnə məlumatlar silinmir
-function isValidPastOrPresentDate(dateInput) {
-  if (!dateInput) return true;
-  const parsedMs = typeof dateInput === 'number' ? dateInput : Date.parse(dateInput);
-  if (Number.isNaN(parsedMs)) return true;
+// Son 2 tam günü hesablayır (məs: bu gün 20 dekabrdırsa -> ['2026-12-18', '2026-12-19'])
+function getAllowedDayKeys() {
+  const keys = new Set();
+  const now = new Date();
+  for (let i = 1; i <= TARGET_DAYS_COUNT; i++) {
+    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+    const key = getDayKey(d);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+function parseTimestamp(dateStr) {
+  const ms = Date.parse(dateStr || '');
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function isAllowedDate(dateInput, allowedDayKeys) {
+  if (!dateInput) return false;
+  const ms = typeof dateInput === 'number' ? dateInput : parseTimestamp(dateInput);
+  if (!ms) return false;
   const maxFutureMs = Date.now() + 2 * 60 * 60 * 1000;
-  return parsedMs <= maxFutureMs;
+  if (ms > maxFutureMs) return false;
+  const dayKey = getDayKey(ms);
+  return allowedDayKeys.has(dayKey);
+}
+
+function formatDate(dateStr) {
+  const d = dateStr ? new Date(dateStr) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    return new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  }
+  return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 }
 
 function parseFeedItems(xmlText = '', feedUrl = '') {
@@ -243,7 +286,7 @@ async function extractDirectFromWebpage(articleUrl) {
     for (const pm of pMatches) {
       const text = stripHtml(pm[1]);
       if (text.length < 25) continue;
-      if (/(cookie|abunə ol|bizi izləyin|bütün hüquqlar qorunur|all rights reserved|subscribe)/i.test(text)) continue;
+      if (/(cookie|abunə ol|bizi izləyin|bütün hüquqlar qorunur|all rights reserved|subscribe|native ad)/i.test(text)) continue;
 
       const key = text.toLowerCase();
       if (seenParas.has(key)) continue;
@@ -286,14 +329,15 @@ function extractArticlesFromInbox(inboxData) {
   return [];
 }
 
-// Bütün günləri qoruyaraq "fayl" -> "gün" -> "kateqoriya" strukturu yaradır
-function buildGroupedFayl(articles) {
+// Gün -> Kateqoriya strukturu (hər gün, hər kateqoriya üzrə max 12 məqalə)
+function buildGroupedFayl(articles, allowedDayKeys) {
   const fayl = {};
   const dayGroups = new Map();
 
   for (const art of articles) {
     const ts = parseTimestamp(art.publishedAt || art.date);
-    const dayKey = ts ? getDayKey(ts) : getDayKey(Date.now());
+    const dayKey = ts ? getDayKey(ts) : '';
+    if (!dayKey || !allowedDayKeys.has(dayKey)) continue;
 
     if (!dayGroups.has(dayKey)) {
       dayGroups.set(dayKey, {});
@@ -303,10 +347,11 @@ function buildGroupedFayl(articles) {
     if (!dayBucket[cat]) {
       dayBucket[cat] = [];
     }
-    dayBucket[cat].push(art);
+    if (dayBucket[cat].length < MAX_PER_DAY_CATEGORY) {
+      dayBucket[cat].push(art);
+    }
   }
 
-  // Ən yeni günlər üstdə olsun
   const sortedDayKeys = [...dayGroups.keys()].sort((a, b) => b.localeCompare(a));
   let totalCount = 0;
 
@@ -322,70 +367,39 @@ function buildGroupedFayl(articles) {
   return { fayl, totalCount, dayLabels: sortedDayKeys.map(formatAzDayLabel) };
 }
 
-function formatDate(dateStr) {
-  const d = dateStr ? new Date(dateStr) : new Date();
-  if (Number.isNaN(d.getTime())) {
-    return new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-  }
-  return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
-}
-
-function parseTimestamp(dateStr) {
-  const ms = Date.parse(dateStr || '');
-  return Number.isNaN(ms) ? 0 : ms;
-}
-
-// Hər bir məqaləni articles/ qovluğunda öz slug-ı ilə ayrı JSON faylı kimi saxlayır
-function saveIndividualArticleJsons(articles) {
+// Qovluq strukturu ilə saxlayır: articles/18 dekabr/technology.json (max 12 məqalə)
+function saveGroupedFolderJsons(fayl) {
   fs.mkdirSync(ARTICLES_DIR, { recursive: true });
-  let savedCount = 0;
+  let filesWritten = 0;
 
-  for (const art of articles) {
-    const cleanSlug = String(art.slug || slugifyTitle(art.title, art.id)).replace(/\.html$/i, '');
-    if (!cleanSlug) continue;
+  for (const [dayLabel, categoriesObj] of Object.entries(fayl)) {
+    const dayFolder = path.join(ARTICLES_DIR, dayLabel);
+    fs.mkdirSync(dayFolder, { recursive: true });
 
-    const filePath = path.join(ARTICLES_DIR, `${cleanSlug}.json`);
-    if (!fs.existsSync(filePath)) {
-      fs.writeFileSync(filePath, `${JSON.stringify(art, null, 2)}\n`, 'utf8');
-      savedCount++;
+    for (const [catName, list] of Object.entries(categoriesObj)) {
+      const fileName = categoryToFileName(catName);
+      const filePath = path.join(dayFolder, fileName);
+      fs.writeFileSync(filePath, `${JSON.stringify(list, null, 2)}\n`, 'utf8');
+      filesWritten++;
     }
   }
 
-  console.log(`[ARTICLES] ${savedCount} yeni ayrı JSON faylı "${ARTICLES_DIR}" qovluğunda yaradıldı.`);
+  console.log(`[FOLDERS] ${filesWritten} kateqoriya JSON faylı "${ARTICLES_DIR}" qovluğunda (gün/kateqoriya) yaradıldı.`);
 }
 
-async function sendToAdminPanel(articles) {
-  const { fayl, totalCount, dayLabels } = buildGroupedFayl(articles);
-
+function saveAdminInbox(fayl, totalCount, dayLabels) {
   const payload = {
     updatedAt: new Date().toISOString(),
     days: dayLabels,
+    maxPerDayCategory: MAX_PER_DAY_CATEGORY,
     count: totalCount,
     fayl
   };
 
   fs.writeFileSync(ADMIN_INBOX_PATH, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-  console.log(`[ADMIN] ${totalCount} məqalə (${dayLabels.length} gün) "${ADMIN_INBOX_PATH}" faylına yazıldı.`);
-
-  if (ADMIN_INBOX_API_URL) {
-    try {
-      const res = await fetch(ADMIN_INBOX_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        console.log(`[ADMIN API] Məlumatlar "${ADMIN_INBOX_API_URL}" ünvanına göndərildi.`);
-      } else {
-        console.warn(`[ADMIN API WARN] Cavab kodu: ${res.status}`);
-      }
-    } catch (err) {
-      console.warn(`[ADMIN API WARN] Göndərilə bilmədi: ${err.message}`);
-    }
-  }
+  console.log(`[INBOX] ${totalCount} məqalə (${dayLabels.join(', ')}) "${ADMIN_INBOX_PATH}" faylına yazıldı.`);
 }
 
-// Köhnə linkləri silmədən sitemap.xml-i yeniləyir
 function generateDynamicSitemap(allArticles) {
   const todayIso = new Date().toISOString().split('T')[0];
   const urlMap = new Map();
@@ -395,26 +409,6 @@ function generateDynamicSitemap(allArticles) {
     changefreq: 'daily',
     priority: '1.0'
   });
-
-  // Mövcud sitemap.xml-dəki köhnə linkləri qoruyub saxla
-  try {
-    if (fs.existsSync(SITEMAP_PATH)) {
-      const oldXml = fs.readFileSync(SITEMAP_PATH, 'utf8');
-      const urlBlocks = [...oldXml.matchAll(/<url>([\s\S]*?)<\/url>/gi)];
-      for (const b of urlBlocks) {
-        const block = b[1] || '';
-        const loc = decodeEntities((block.match(/<loc>([\s\S]*?)<\/loc>/i) || [])[1] || '');
-        const lastmod = decodeEntities((block.match(/<lastmod>([\s\S]*?)<\/lastmod>/i) || [])[1] || todayIso);
-        if (loc && loc.startsWith(SITE_BASE_URL)) {
-          urlMap.set(loc, {
-            lastmod,
-            changefreq: 'weekly',
-            priority: loc === `${SITE_BASE_URL}/` ? '1.0' : '0.8'
-          });
-        }
-      }
-    }
-  } catch {}
 
   for (const art of allArticles) {
     const cleanSlug = String(art.slug || slugifyTitle(art.title, art.id)).replace(/\.html$/i, '');
@@ -444,19 +438,29 @@ function generateDynamicSitemap(allArticles) {
 }
 
 async function run() {
-  const nowMs = Date.now();
+  const allowedDayKeys = getAllowedDayKeys();
+  const allowedLabels = [...allowedDayKeys].sort().map(formatAzDayLabel);
+  console.log(`[RANGE] Yalnız bu 2 günün xəbərləri toplanır: ${allowedLabels.join(', ')} (Hər kateqoriya max ${MAX_PER_DAY_CATEGORY})`);
 
   const sites = readJsonSafe(SITES_PATH, []);
   const existingInbox = readJsonSafe(ADMIN_INBOX_PATH, {});
-  // Köhnə məlumatlar silinmir — hamısı saxlanılır
-  const existingArticles = extractArticlesFromInbox(existingInbox).filter((art) => art && art.title);
+  const existingArticles = extractArticlesFromInbox(existingInbox).filter(
+    (art) => art && art.title && isAllowedDate(art.publishedAt || art.date, allowedDayKeys)
+  );
 
-  const seenLinks = new Set(
-    existingArticles.map((a) => String(a.url || a.link || '').trim()).filter(Boolean)
-  );
-  const seenTitles = new Set(
-    existingArticles.map((a) => String(a.title || '').trim().toLowerCase()).filter(Boolean)
-  );
+  // Hər (gün + kateqoriya) üçün cari sayı izləyirik
+  const bucketCounts = new Map();
+  const seenLinks = new Set();
+  const seenTitles = new Set();
+
+  for (const a of existingArticles) {
+    const dk = getDayKey(parseTimestamp(a.publishedAt || a.date));
+    const cat = decodeEntities(a.category || 'Top Stories') || 'Top Stories';
+    const bKey = `${dk}__${cat.toLowerCase()}`;
+    bucketCounts.set(bKey, (bucketCounts.get(bKey) || 0) + 1);
+    if (a.url) seenLinks.add(String(a.url).trim());
+    if (a.title) seenTitles.add(String(a.title).trim().toLowerCase());
+  }
 
   const collectedArticles = [...existingArticles];
   let addedCount = 0;
@@ -469,17 +473,23 @@ async function run() {
     try {
       const xml = await fetchTextWithTimeout(site.rss, 15000);
       const recentItems = parseFeedItems(xml, site.rss)
-        .filter((item) => isValidPastOrPresentDate(item.pubDate))
+        .filter((item) => isAllowedDate(item.pubDate, allowedDayKeys))
         .slice(0, MAX_ITEMS_PER_SITE);
 
-      for (let idx = 0; idx < recentItems.length; idx++) {
-        const item = recentItems[idx];
+      for (const item of recentItems) {
+        const dayKey = getDayKey(parseTimestamp(item.pubDate));
+        const bKey = `${dayKey}__${categoryLabel.toLowerCase()}`;
+        const currentCount = bucketCounts.get(bKey) || 0;
+
+        // Bu gün + bu kateqoriyada artıq 12 xəbər varsa, keç
+        if (currentCount >= MAX_PER_DAY_CATEGORY) continue;
+
         const normTitle = item.title.toLowerCase();
         if (seenLinks.has(item.link) || seenTitles.has(normTitle)) continue;
 
         const apiData = await enrichWithRenderApi(item.link);
         const rawDate = apiData?.head?.published_time || item.pubDate;
-        if (!isValidPastOrPresentDate(rawDate)) continue;
+        if (!isAllowedDate(rawDate, allowedDayKeys)) continue;
 
         const direct = await extractDirectFromWebpage(item.link);
         const apiBody = decodeEntities(apiData?.deep_data?.pageContent || '');
@@ -502,8 +512,9 @@ async function run() {
         seenLinks.add(item.link);
         seenTitles.add(normTitle);
         seenTitles.add(finalTitle.toLowerCase());
+        bucketCounts.set(bKey, currentCount + 1);
 
-        const itemTs = parseTimestamp(rawDate) || (nowMs - idx * 1000);
+        const itemTs = parseTimestamp(rawDate);
         const id = `art-${itemTs}-${Math.random().toString(36).slice(2, 6)}`;
 
         collectedArticles.push({
@@ -530,11 +541,10 @@ async function run() {
     (a, b) => parseTimestamp(b.publishedAt || b.date) - parseTimestamp(a.publishedAt || a.date)
   );
 
-  // Hər məqalə üçün articles/<slug>.json faylı yarat
-  saveIndividualArticleJsons(sortedArticles);
+  const { fayl, totalCount, dayLabels } = buildGroupedFayl(sortedArticles, allowedDayKeys);
 
-  // Ümumi admin-inbox.json faylını yenilə (köhnələr silinmədən)
-  await sendToAdminPanel(sortedArticles);
+  saveGroupedFolderJsons(fayl);
+  saveAdminInbox(fayl, totalCount, dayLabels);
 
   const customArticles = readJsonSafe(CUSTOM_ARTICLES_PATH, [])
     .filter((a) => a && a.title)
@@ -555,9 +565,8 @@ async function run() {
       };
     });
 
-  saveIndividualArticleJsons(customArticles);
   generateDynamicSitemap([...customArticles, ...sortedArticles]);
-  console.log(`Added ${addedCount} new articles. Total kept in JSON: ${sortedArticles.length}`);
+  console.log(`Added ${addedCount} new articles. Total in 2-day grouped folders: ${totalCount}`);
 }
 
 run();
